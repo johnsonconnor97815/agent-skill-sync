@@ -1,0 +1,9 @@
+.venv/
+.work/
+__pycache__/
+*.egg-info/
+build/
+dist/
+*.py[cod]
+.ruff_cache/
+.coverage

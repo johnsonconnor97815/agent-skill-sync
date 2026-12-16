@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-skill-sync"
+version = "0.1.0"
+description = "Share skills and render project agents for Claude Code, Codex, Pi, and Antigravity CLI"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "supagents==2.1.0",
+    "ruamel.yaml==0.19.1",
+    "tomli-w==1.2.0",
+    "pyte==0.8.2",
+    "wcwidth==0.9.6",
+]
+
+[project.urls]
+Repository = "https://github.com/johnsonconnor97815/agent-skill-sync"
+Releases = "https://github.com/johnsonconnor97815/agent-skill-sync/releases"
+Issues = "https://github.com/johnsonconnor97815/agent-skill-sync/issues"
+
+[project.scripts]
+agent-skill-sync = "agent_skill_sync.cli:main"
+
+[tool.setuptools]
+packages = ["agent_skill_sync"]

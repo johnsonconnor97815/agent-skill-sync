@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+project=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+if [ -x "$project/.venv/bin/python" ]; then
+    PYTHONPATH="$project" exec "$project/.venv/bin/python" -B -P -m agent_skill_sync "$@"
+elif [ -f "$project/dist/agent-skill-sync.pyz" ]; then
+    exec python3 -I "$project/dist/agent-skill-sync.pyz" "$@"
+elif command -v agent-skill-sync >/dev/null 2>&1; then
+    exec agent-skill-sync "$@"
+else
+    printf '%s\n' "请先安装此项目，或使用 dist/agent-skill-sync.pyz。详见 README.md。" >&2
+    exit 2
+fi
