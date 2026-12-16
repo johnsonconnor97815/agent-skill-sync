@@ -9,11 +9,11 @@
 **已有 pipx** 时可直接安装指定版本。
 
 ```sh
-pipx install 'git+https://github.com/johnsonconnor97815/agent-skill-sync.git@v0.1.0'
+pipx install 'git+https://github.com/johnsonconnor97815/agent-skill-sync.git@v0.1.1'
 agent-skill-sync --version
 ```
 
-**不想安装依赖**时，下载 [v0.1.0 单文件程序](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.0/agent-skill-sync.pyz) 和 [SHA-256 校验文件](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.0/agent-skill-sync.pyz.sha256)。把两者放在同一目录，核对后可直接运行。
+**不想安装依赖**时，下载 [v0.1.1 单文件程序](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1/agent-skill-sync.pyz) 和 [SHA-256 校验文件](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1/agent-skill-sync.pyz.sha256)。把两者放在同一目录，核对后可直接运行。
 
 ```sh
 sha256sum -c agent-skill-sync.pyz.sha256 && python3 agent-skill-sync.pyz --version
@@ -51,7 +51,7 @@ agent-skill-sync watch --source ./library ./project-a ./project-b
 
 ### 先在空项目试用
 
-下载带有单文件程序的[完整离线包](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.0/agent-skill-sync-0.1.0.tar.gz)。解压后进入 `agent-skill-sync-0.1.0/` 目录执行。
+下载带有单文件程序的[完整离线包](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1/agent-skill-sync-0.1.1.tar.gz)。解压后进入 `agent-skill-sync-0.1.1/` 目录执行。
 
 ```sh
 mkdir -p .work/demo
@@ -99,6 +99,8 @@ agent-skill-sync agy --source /path/library /path/project -- --mode plan
 ## 文件保护
 
 第一次接入现有项目建议先执行 `--dry-run`。工具会先检查全部目标的冲突。发现同名手写文件、已被手改的生成文件、失效来源或不安全的链接时，保留原件并报告路径。确认要保留哪一份后，把差异合入来源，将重名副本备份到客户端发现目录之外，再执行同步。默认没有强制覆盖开关。
+
+如果项目同时提交角色源文件和各端生成文件，首次检出后先运行一次同步，再开始编辑。自 v0.1.1 起，拉取更新后工具会将本地角色文件与当前来源重新生成的内容逐字比较。无手写原件且内容与执行位一致时只更新本机记录，下一次保存仍可自动同步。内容不符时保留文件并报告冲突。
 
 各项目分别保存 `.agent-skill-sync/`，包括来源位置、内容摘要、合并前的文件和最近一次撤销记录。目录自动排除在普通 Git 添加范围外。写入时逐文件原子替换，失败时尝试回退本项目。多个项目之间不保证同时提交。`undo` 只回退工具写过的路径，不改用户自己编辑的源文件。执行撤销前也能加 `--dry-run`。
 

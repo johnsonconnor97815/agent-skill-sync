@@ -66,6 +66,16 @@ def check(tmp: Path) -> None:
     assert not (checkout / ".agent-skill-sync").exists()
     assert cli(checkout)[0]["changes"] == []
     assert not cli("check", checkout)[0]["pending"]
+    # A pull may replace both the source and the tracked generated files after first sync.
+    upstream = library / "agents/reviewer.md"
+    upstream.write_text(upstream.read_text() + "\nFROM-UPSTREAM\n")
+    assert len(cli(library)[0]["changes"]) == 4
+    git(library, "commit", "-qam", "Update source and generated roles together")
+    git(checkout, "pull", "-q", "--ff-only")
+    assert cli(checkout)[0]["changes"] == []
+    assert not cli("check", checkout)[0]["pending"]
+    assert not git(checkout, "status", "--porcelain")
+    assert "FROM-UPSTREAM" in (checkout / ".codex/agents/reviewer.toml").read_text()
     role = checkout / "agents/reviewer.md"
     role.write_text(role.read_text() + "\nCLONE-UPDATE\n")
     skill = checkout / "skills/meeting-notes/SKILL.md"
@@ -93,7 +103,7 @@ def check(tmp: Path) -> None:
     assert all(not row["pending"] for row in cli("check", "--source", library, a, b))
     cli("undo", a, b)
     assert all(p.name == ".agent-skill-sync" for target in (a, b) for p in target.iterdir())
-    print("PASS  standalone archive, fresh clone, four role formats, policy, two projects, undo")
+    print("PASS  standalone archive, fresh clone, Git update, four role formats, policy, two projects, undo")
 
 
 if __name__ == "__main__":

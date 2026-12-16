@@ -2,8 +2,9 @@ import contextlib
 import io
 import json
 import os
-import stat
 import shutil
+import stat
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from agent_skill_sync import transaction
 from agent_skill_sync.cli import batch, main
-from agent_skill_sync.files import PRIVATE, Blob, replace, snapshot
+from agent_skill_sync.files import PRIVATE, Blob, pack, replace, snapshot
 from agent_skill_sync.metadata import parse_markdown
 from agent_skill_sync.source import Library
 from agent_skill_sync.sync import make_plan
@@ -60,6 +61,37 @@ def file_tree(root):
         for p in root.rglob("*")
         if p.is_symlink() or p.is_file()
     }
+
+
+def git(root, *args):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+    }
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.fileMode=true",
+            *args,
+        ],
+        cwd=root,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 class Projects(unittest.TestCase):
@@ -430,6 +462,210 @@ class SyncTests(Projects):
         self.assertEqual(self.cli("check", self.src)[0], 0)
         self.assertEqual(self.cli("check", "/")[0], 2)
         self.assertEqual(self.cli("check", self.dest / "no-such-path")[0], 2)
+
+    def test_git_fast_forward_refreshes_local_replicas_without_rewriting(self):
+        git(self.src, "init")
+        agent(self.src, name="reviewer", text="version A")
+        self.sync(self.src)
+        tracked = [
+            "agents/reviewer.md",
+            *(str(p.relative_to(self.src)) for p in role_paths(self.src, "reviewer")),
+        ]
+        git(self.src, "add", "--", *tracked)
+        git(self.src, "commit", "-m", "version A")
+
+        work = self.base / "clone"
+        git(self.base, "clone", str(self.src), str(work))
+        for path in role_paths(work, "reviewer"):
+            path.chmod(0o664)
+        first = self.sync(work)
+        self.assertEqual(first["changes"], [{"action": "create", "path": MANIFEST}])
+        self.assertFalse(self.sync(work)["pending"])
+
+        agent(self.src, name="reviewer", text="version B")
+        self.sync(self.src)
+        git(self.src, "add", "--", *tracked)
+        git(self.src, "commit", "-m", "version B")
+
+        git(work, "fetch", "origin")
+        git(work, "merge", "--ff-only", "FETCH_HEAD")
+        outputs = role_paths(work, "reviewer")
+        for path in outputs:
+            path.chmod(0o640)
+        before_stats = {
+            path: (
+                path.stat().st_ino,
+                path.stat().st_mtime_ns,
+                stat.S_IMODE(path.stat().st_mode),
+                path.read_bytes(),
+            )
+            for path in outputs
+        }
+
+        self.assertEqual(self.cli("check", work)[0], 1)
+        refreshed = self.sync(work)
+        self.assertTrue(refreshed["pending"])
+        self.assertEqual(refreshed["changes"], [])
+        for path in outputs:
+            st = path.stat()
+            self.assertEqual(
+                (st.st_ino, st.st_mtime_ns, stat.S_IMODE(st.st_mode), path.read_bytes()),
+                before_stats[path],
+            )
+            self.assertIn("version B", path.read_text())
+        saved = json.loads((work / STATE).read_text())["files"]
+        for path in outputs:
+            rel = str(path.relative_to(work))
+            self.assertNotIn("base", saved[rel])
+            self.assertEqual(saved[rel]["hash"], snapshot(work, rel).digest())
+
+        self.assertFalse(self.sync(work)["pending"])
+        self.assertEqual(self.cli("check", work)[0], 0)
+
+        agent(work, name="reviewer", text="version C")
+        updated = self.sync(work)
+        self.assertEqual(len(updated["changes"]), 4)
+        for path in outputs:
+            self.assertIn("version C", path.read_text())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+
+    def test_fast_forward_guard_keeps_blocking_conflicts(self):
+        # Prepare version A and version B rendered outputs in isolated reference dirs.
+        ref_a = self.base / "ref-a"
+        ref_b = self.base / "ref-b"
+        ref_a.mkdir()
+        ref_b.mkdir()
+        agent(ref_a, name="reviewer", text="version A")
+        self.sync(ref_a)
+        agent(ref_b, name="reviewer", text="version B")
+        self.sync(ref_b)
+
+        def make_local_synced(name):
+            root = self.base / name
+            shutil.copytree(ref_a, root, symlinks=True, ignore=shutil.ignore_patterns(PRIVATE))
+            self.sync(root)
+            return root
+
+        def apply_b(root):
+            shutil.copyfile(ref_b / "agents/reviewer.md", root / "agents/reviewer.md")
+            for src_path, dst_path in zip(role_paths(ref_b, "reviewer"), role_paths(root, "reviewer")):
+                shutil.copyfile(src_path, dst_path)
+                dst_path.chmod(0o644)
+
+        # 1. User edit on one generated output must still fail and leave project untouched.
+        edited = make_local_synced("case-edit")
+        apply_b(edited)
+        codex = edited / ".codex/agents/reviewer.toml"
+        codex.write_text(codex.read_text() + "# user tweak\n")
+        before = file_tree(edited)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            self.sync(edited)
+        self.assertEqual(file_tree(edited), before)
+
+        # 2. Symlink pointing to byte-identical B output must still fail.
+        linked = make_local_synced("case-link")
+        apply_b(linked)
+        pi_role = linked / ".pi/agents/reviewer.md"
+        target_copy = put(self.base / "identical-pi.md", pi_role.read_bytes())
+        pi_role.unlink()
+        pi_role.symlink_to(target_copy)
+        before = file_tree(linked)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            self.sync(linked)
+        self.assertTrue(pi_role.is_symlink())
+        self.assertEqual(file_tree(linked), before)
+
+        # 3. Executable bit change on byte-identical B output must still fail.
+        for mode in (0o755, 0o744):
+            exec_bit = make_local_synced(f"case-exec-{mode:o}")
+            apply_b(exec_bit)
+            agy_role = exec_bit / "tools/agy-roles/reviewer.md"
+            agy_role.chmod(mode)
+            before = file_tree(exec_bit)
+            with self.assertRaisesRegex(ValueError, "同步后已手改"):
+                self.sync(exec_bit)
+            self.assertEqual(stat.S_IMODE(agy_role.stat().st_mode), mode)
+            self.assertEqual(file_tree(exec_bit), before)
+
+        # 4. External source (--source) must never fast-forward claim modified outputs.
+        ext_src = self.base / "ext-src"
+        ext_dest = self.base / "ext-dest"
+        ext_src.mkdir()
+        ext_dest.mkdir()
+        agent(ext_src, name="reviewer", text="version A")
+        self.sync(ext_dest, source=ext_src)
+        agent(ext_src, name="reviewer", text="version B")
+        apply_b(ext_dest)
+        before = file_tree(ext_dest)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            self.sync(ext_dest, source=ext_src)
+        self.assertEqual(file_tree(ext_dest), before)
+
+        # 5. Non-replica manifest: both mode-only change and handwritten edit must fail.
+        manifest_mode = self.base / "case-manifest-mode"
+        manifest_mode.mkdir()
+        agent(manifest_mode, name="reviewer", text="version A")
+        self.sync(manifest_mode)
+        (manifest_mode / MANIFEST).chmod(0o664)
+        before = file_tree(manifest_mode)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            self.sync(manifest_mode)
+        self.assertEqual(file_tree(manifest_mode), before)
+
+        manifest_base = self.base / "case-manifest-base"
+        manifest_base.mkdir()
+        agent(manifest_base, name="reviewer", text="version A")
+        put(manifest_base / MANIFEST, '{"entries":[{"path":"personal"}]}\n')
+        self.sync(manifest_base)
+        put(manifest_base / MANIFEST, '{"entries":[{"path":"personal"},{"path":"extra"}]}\n')
+        before = file_tree(manifest_base)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            self.sync(manifest_base)
+        self.assertEqual(file_tree(manifest_base), before)
+
+        # 6. Handwritten base in state stays protected even for byte-identical local replicas.
+        with_base = self.base / "case-handwritten-base"
+        with_base.mkdir()
+        rel = ".claude/agents/reviewer.md"
+        rendered_b = (ref_b / rel).read_bytes()
+        put(with_base / rel, rendered_b, 0o644)
+        previous = {
+            "version": 1,
+            "source": ".",
+            "layout": {"agents": "agents"},
+            "files": {
+                rel: {
+                    "hash": Blob(b"older generated content", 0o644).digest(),
+                    "base": pack(Blob(b"handwritten original\n", 0o644)),
+                }
+            },
+        }
+        plan = transaction.Plan(with_base, previous)
+        plan.put(rel, Blob(rendered_b, 0o644), replica=True)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            plan.finish(".", {"agents": "agents"})
+
+        # 7. Previous non-local source in state must stay protected even if finish() receives '.'.
+        prev_ext = {
+            "version": 1,
+            "source": str(ext_src),
+            "layout": {"agents": "agents"},
+            "files": {rel: {"hash": Blob(b"older generated content", 0o644).digest()}},
+        }
+        plan_ext = transaction.Plan(with_base, prev_ext)
+        plan_ext.put(rel, Blob(rendered_b, 0o644), replica=True)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            plan_ext.finish(".", {"agents": "agents"})
+
+        # 8. Deleted source with modified generated output must still block pruning.
+        pruned = make_local_synced("case-deleted-source")
+        (pruned / "agents/reviewer.md").unlink()
+        edited_out = pruned / ".claude/agents/reviewer.md"
+        edited_out.write_text(edited_out.read_text() + "# keep me\n")
+        before = file_tree(pruned)
+        with self.assertRaisesRegex(ValueError, "同步后已手改"):
+            self.sync(pruned)
+        self.assertEqual(file_tree(pruned), before)
 
 
 if __name__ == "__main__":

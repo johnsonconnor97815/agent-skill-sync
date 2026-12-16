@@ -140,11 +140,26 @@ class Plan:
             if rel in self.originals and self.originals[rel] != current:
                 conflicts.append(f"{rel}（检查期间已变化）")
                 continue
+            value = self.desired.get(rel)
             if old and current and current.digest() != old["hash"]:
+                # Fast-forward checkout of a local source updates marked replicas together.
+                # Refresh the record only when bytes and executable bits still match exactly.
+                if (
+                    source == "."
+                    and (self.previous or {}).get("source", ".") == "."
+                    and old.get("base") is None
+                    and rel in self.replicas
+                    and value is not None
+                    and not current.link
+                    and not value.link
+                    and current.data == value.data
+                    and current.mode & 0o111 == value.mode & 0o111
+                ):
+                    records[rel] = {"hash": current.digest()}
+                    continue
                 conflicts.append(f"{rel}（同步后已手改）")
                 continue
             base = unpack(old.get("base")) if old else current
-            value = self.desired.get(rel)
             if value is not None:
                 # A Git checkout keeps the executable bit but may change the local umask.
                 # Only explicitly marked, byte-identical generated files can be reclaimed.
