@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-skill-sync"
-version = "0.1.1"
+version = "0.1.1.post1"
 description = "Share skills and render project agents for Claude Code, Codex, Pi, and Antigravity CLI"
 readme = "README.md"
 license = "MIT"

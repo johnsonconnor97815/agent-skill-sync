@@ -9,11 +9,11 @@
 **已有 pipx** 时可直接安装指定版本。
 
 ```sh
-pipx install 'git+https://github.com/johnsonconnor97815/agent-skill-sync.git@v0.1.1'
+pipx install 'git+https://github.com/johnsonconnor97815/agent-skill-sync.git@v0.1.1.post1'
 agent-skill-sync --version
 ```
 
-**不想安装依赖**时，下载 [v0.1.1 单文件程序](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1/agent-skill-sync.pyz) 和 [SHA-256 校验文件](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1/agent-skill-sync.pyz.sha256)。把两者放在同一目录，核对后可直接运行。
+**不想安装依赖**时，下载 [v0.1.1.post1 单文件程序](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent-skill-sync.pyz) 和 [SHA-256 校验文件](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent-skill-sync.pyz.sha256)。把两者放在同一目录，核对后可直接运行。
 
 ```sh
 sha256sum -c agent-skill-sync.pyz.sha256 && python3 agent-skill-sync.pyz --version
@@ -51,7 +51,7 @@ agent-skill-sync watch --source ./library ./project-a ./project-b
 
 ### 先在空项目试用
 
-下载带有单文件程序的[完整离线包](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1/agent-skill-sync-0.1.1.tar.gz)。解压后进入 `agent-skill-sync-0.1.1/` 目录执行。
+下载带有单文件程序的[完整离线包](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent-skill-sync-0.1.1.post1.tar.gz)。解压后进入 `agent-skill-sync-0.1.1.post1/` 目录执行。
 
 ```sh
 mkdir -p .work/demo
@@ -92,7 +92,7 @@ agent-skill-sync agy /path/project
 agent-skill-sync agy --source /path/library /path/project -- --mode plan
 ```
 
-自动刷新仅在 Linux 本地交互终端、agy 1.5.31 验证。它只控制自己启动的进程。新增、改名、编辑或删除 `SKILL.md` 后，等输入框空白并且回复结束，再发 `/skills reload`。有草稿就等用户处理。刷新期间的新输入会暂存，收到完成提示后再交还。未确认完成时停止自动刷新，有暂存输入时可按 `Ctrl+Y` 交还或 `Ctrl+G` 丢弃。
+自动刷新仅在 Linux 本地交互终端、agy 1.5.31、1.5.32 验证。它只控制自己启动的进程。新增、改名、编辑或删除 `SKILL.md` 后，等输入框空白并且回复结束，再发 `/skills reload`。有草稿就等用户处理。刷新期间的新输入会暂存，收到完成提示后再交还。未确认完成时停止自动刷新，有暂存输入时可按 `Ctrl+Y` 交还或 `Ctrl+G` 丢弃。
 
 普通 agy 窗口不会被接管。已打开的普通会话可手动执行 `/skills reload`，Pi 可执行 `/reload`。各客户端的 Agent 列表可能需要新会话才能更新。文件同步成功不能保证模型一定选择某个角色或技能。
 
