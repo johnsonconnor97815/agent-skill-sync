@@ -1,6 +1,7 @@
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
 from queue import SimpleQueue
 from unittest.mock import patch
 
@@ -19,6 +20,43 @@ def frame(prompt="> ", footer="? for shortcuts", status=""):
 
 
 class TerminalTests(unittest.TestCase):
+    def check_launch(self, version):
+        """Stop at the first project operation, before spawning a terminal."""
+        with ExitStack() as stack:
+
+            def mock(name, **kwargs):
+                return stack.enter_context(patch(f"agent_skill_sync.terminal.{name}", **kwargs))
+
+            stack.enter_context(patch.object(term.sys, "platform", "linux"))
+            mock("os.isatty", return_value=True)
+            mock("shutil.which", return_value=str(Path(__file__).resolve()))
+            mock("subprocess.run", side_effect=[version])
+            sync = mock("batch", side_effect=RuntimeError("reached sync"))
+            try:
+                term.launch(Path("."), None, [])
+            finally:
+                self.sync_calls = sync.call_count
+
+    def test_both_verified_interactive_versions_reach_sync(self):
+        for v in ("1.5.31", "1.5.32"):
+            with self.subTest(version=v):
+                with self.assertRaisesRegex(RuntimeError, "reached sync"):
+                    self.check_launch(CompletedProcess([], 0, v + "\n"))
+                self.assertEqual(self.sync_calls, 1)
+
+    def test_unverified_or_failed_version_stops_before_sync(self):
+        for code, output in [
+            (0, "1.5.30"), (0, "1.5.33"), (0, "1.5.32-dev"),
+            (0, "1.5.32\nother"), (0, ""), (1, "1.5.32"),
+        ]:
+            with self.subTest(code=code, output=output):
+                with self.assertRaisesRegex(ValueError, "1[.]5[.]31.*1[.]5[.]32"):
+                    self.check_launch(CompletedProcess([], code, output))
+                self.assertEqual(self.sync_calls, 0)
+        with self.assertRaisesRegex(ValueError, "无法确认"):
+            self.check_launch(TimeoutExpired("agy", 8))
+        self.assertEqual(self.sync_calls, 0)
+
     def test_only_empty_ordinary_prompt_is_eligible(self):
         screen = pyte.Screen(80, 16)
         stream = pyte.ByteStream(screen)

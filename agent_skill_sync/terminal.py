@@ -21,7 +21,7 @@ import pyte
 from .cli import ERRORS, batch, updates
 from .source import fingerprint
 
-SUPPORTED = "1.5.31"
+SUPPORTED_VERSIONS = ("1.5.31", "1.5.32")
 RELOAD = b"/skills reload\r"
 ACK = re.compile(r"\d+ skills?(?:: \d+ added, \d+ updated, \d+ removed\.| \(no changes\)\.)")
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
@@ -218,8 +218,9 @@ def launch(root: Path, source: Path | None, args: list[str]) -> int:
         version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=8)
     except subprocess.TimeoutExpired as e:
         raise ValueError("无法确认 agy 版本，已停止启动受控终端") from e
-    if version.returncode or version.stdout.strip() != SUPPORTED:
-        raise ValueError(f"自动刷新只验证了 agy {SUPPORTED}，当前版本请用 watch 和原生 agy")
+    if version.returncode or version.stdout.strip() not in SUPPORTED_VERSIONS:
+        supported = "、".join(SUPPORTED_VERSIONS)
+        raise ValueError(f"自动刷新只验证了 agy {supported}，当前版本请用 watch 和原生 agy")
     (result,) = batch([root], source, write=True)
     if result["warnings"]:
         print(f"同步有 {len(result['warnings'])} 条兼容性提示，请用 check 查看。", file=sys.stderr)
