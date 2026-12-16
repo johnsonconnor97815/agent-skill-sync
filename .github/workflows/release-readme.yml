@@ -1,0 +1,60 @@
+name: Sync release links
+
+on:
+  release:
+    types: [published, released, edited]
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - scripts/release_readme.py
+      - .github/workflows/release-readme.yml
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: sync-release-readme
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: >-
+      github.repository == 'johnsonconnor97815/agent-skill-sync' &&
+      (github.event_name != 'release' ||
+       (!github.event.release.draft && !github.event.release.prerelease))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Check the latest stable release and update only README.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            python3 -IB scripts/release_readme.py --write
+            if git diff --quiet -- README.md; then
+              exit 0
+            fi
+            git diff --check -- README.md
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m 'Sync installation examples with the latest release' -- README.md
+            if git push origin HEAD:refs/heads/main; then
+              exit 0
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              exit 1
+            fi
+            # If main advanced, re-render on its new tip. Never force-push.
+            git fetch --no-tags --depth=1 origin refs/heads/main
+            git checkout --detach FETCH_HEAD
+          done

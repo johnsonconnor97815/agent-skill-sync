@@ -11,6 +11,16 @@ import zipfile
 from importlib.metadata import distribution
 from pathlib import Path
 
+if __package__:
+    from . import release_readme
+else:
+    # Isolated Python (-I) omits the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import release_readme
+    finally:
+        sys.path.pop(0)
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "dist/agent-skill-sync.pyz"
 
@@ -81,6 +91,9 @@ def bundle() -> None:
                     raise RuntimeError(f"Unexpected distribution path {path}")
                 item = tarfile.TarInfo(f"{name}/{path.relative_to(ROOT).as_posix()}")
                 data = path.read_bytes()
+                # The archive can be built before publication or from an older stable branch.
+                if path == ROOT / "README.md" and release_readme.is_stable(version):
+                    data = release_readme.render(data.decode(), version, for_archive=True).encode()
                 item.size = len(data)
                 item.mode = 0o755 if path in (ROOT / "sync", TARGET) else 0o644
                 tar.addfile(item, io.BytesIO(data))
@@ -92,6 +105,10 @@ def bundle() -> None:
 def build() -> None:
     if sys.version_info < (3, 12):
         raise RuntimeError("Python 3.12 or newer is required")
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    if release_readme.is_stable(project["version"]):
+        init = (ROOT / "agent_skill_sync/__init__.py").read_text()
+        release_readme.check_metadata(project, init, project["version"])
     files = collect()
     TARGET.parent.mkdir(exist_ok=True)
     tmp = TARGET.with_suffix(".tmp")

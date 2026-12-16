@@ -1,5 +1,16 @@
 # 验证记录
 
+## 正式发布后更新安装说明
+
+[Sync release links](https://github.com/johnsonconnor97815/agent-skill-sync/actions/workflows/release-readme.yml) 在正式发布、把预发布转为正式版或编辑正式发布时运行。推送到 `main` 的改动涉及 README、更新脚本或工作流时，也会重新核对。只改动 README 的 pipx 安装命令、单文件程序和校验文件链接、离线包链接与解压目录。说明已经正确时不会提交。
+
+- 以 [GitHub 最新正式版](https://github.com/johnsonconnor97815/agent-skill-sync/releases/latest) 为准。标签格式为 `vX.Y.Z` 或 `vX.Y.Z.postN`。核对标签里的 `pyproject.toml`、`agent_skill_sync/__init__.py` 和三个下载项。分支中的开发版本不参与比较。旧版补发不会自动降级。
+- 建议从包含[工作流](https://github.com/johnsonconnor97815/agent-skill-sync/blob/main/.github/workflows/release-readme.yml)的提交打标签，先把附件传到草稿，再正式发布。文件还在上传时最多等待约两分钟。缺件、版本不一致或示例缺失、重复时，检查失败并保留原文。修正后可在 Actions 选择 **Sync release links → Run workflow → main**。
+- 按 [GitHub 的发布事件规则](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)，发布事件使用标签所在提交的工作流。历史分支没有这份工作流时，可从 main 手动运行。以后若用另一个工作流的 [`GITHUB_TOKEN` 发布](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)，请在发布成功后用 `uses: ./.github/workflows/release-readme.yml` 调用它，调用作业需有 `contents: write`。
+- 构建正式版时先核对包版本与命令行版本，再按包版本生成离线包内的 README，保留工作目录中的原件。开发版和预发布包保留原有正式版安装说明。流程不会改写历史标签和已经发布的附件。
+
+在仓库根目录、已登录 GitHub CLI 的环境运行 `python3 -IB scripts/release_readme.py` 可只读核对。运行 `python3 -B -m unittest discover -s tests -p 'test_release_readme.py'` 可离线复测。若改动安装示例的格式，同步更新 [PINS](../scripts/release_readme.py) 及对应测试。
+
 ## agy 1.5.32 的受控终端
 
 2026-12-16，在 Linux、Python 3.12 下通过 68 项自动测试和打包自测。新增版本检查覆盖 1.5.31、1.5.32、未验证的版本、额外输出、失败退出和超时。版本不匹配时不写项目文件。
