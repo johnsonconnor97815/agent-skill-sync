@@ -6,10 +6,10 @@
 
 适用于 Linux、Python 3.12 及以上版本。同步时只读写本地文件，不需要启动客户端。源码仓库和完整包包含两个示例 Skill 和一个示例 Agent，团队的实际内容放在你自己的项目或独立的共享库里。
 
-**已有 pipx** 时可直接安装指定版本。
+**已有 pipx** 时直接安装发布页的 wheel（Python 安装包）。以后升级也请使用对应版本的 wheel。标签标记源码提交，构建时才会写入正式版本号。
 
 ```sh
-pipx install 'git+https://github.com/johnsonconnor97815/agent-skill-sync.git@v0.1.1.post1'
+pipx install 'https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent_skill_sync-0.1.1.post1-py3-none-any.whl'
 agent-skill-sync --version
 ```
 
@@ -122,6 +122,10 @@ python3 -ISB scripts/smoke.py
 ```
 
 构建脚本同时生成单文件程序、完整包和各自的 SHA-256 校验文件。安装后可使用 `.venv/bin/agent-skill-sync`。可选的 `pipx install .` 会把命令安装到个人环境。`.pyz` 内保留第三方 Python 源文件、版本信息和许可证，详见[依赖说明](docs/dependencies.md)。
+
+## 发布新版本
+
+维护者将一个正式版本标签推送到 GitHub 后，Actions 自动测试、打包、发布六个附件并更新本页。标签格式为 `vX.Y.Z` 或 `vX.Y.Z.postN`。无需先改源码中的版本号。命令、演练和失败重试见[发布说明](docs/releasing.md)。
 
 ## 许可证
 

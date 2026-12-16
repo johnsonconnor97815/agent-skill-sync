@@ -1,9 +1,11 @@
 """Exercise release selection, README changes, and archive rendering without network access."""
 
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import re
+import hashlib
+import zipfile
 import sys
 import tarfile
 import tempfile
@@ -16,16 +18,12 @@ with patch.object(sys, "path", [str(ROOT), *sys.path]):
 
 README = (ROOT / "README.md").read_text()
 BASE = "https://github.com/johnsonconnor97815/agent-skill-sync"
-CURRENT = re.search(re.escape(BASE) + r"\.git@v([^']+)'", README)[1]
+CURRENT = re.search(re.escape(BASE) + r"/releases/download/v([^/]+)/agent_skill_sync-", README)[1]
 FUTURE = f"{int(CURRENT.split('.')[0]) + 1}.0.0.post2"
 
 
 def release(version=FUTURE):
-    names = [
-        "agent-skill-sync.pyz",
-        "agent-skill-sync.pyz.sha256",
-        f"agent-skill-sync-{version}.tar.gz",
-    ]
+    names = sorted(pins.asset_names(version))
     return dict(
         tag_name="v" + version,
         draft=False,
@@ -33,11 +31,13 @@ def release(version=FUTURE):
         assets=[
             dict(
                 name=name,
+                id=i,
+                digest="sha256:fixture",
                 state="uploaded",
                 size=42,
                 browser_download_url=f"{BASE}/releases/download/v{version}/{name}",
             )
-            for name in names
+            for i, name in enumerate(names)
         ],
     )
 
@@ -58,16 +58,22 @@ class ReleaseReadmeTests(unittest.TestCase):
         self.path.write_text(README)
         self.enterContext(redirect_stdout(StringIO()))
         self.latest = self.enterContext(patch.object(pins, "latest", return_value=release()))
-        self.file = self.enterContext(patch.object(pins, "tagged_file", side_effect=metadata))
+        self.inspect_wheel = pins.check_published_wheel
+        self.file = self.enterContext(patch.object(pins, "check_published_wheel"))
         self.sleep = self.enterContext(patch.object(pins.time, "sleep"))
 
     def test_real_readme_updates_only_the_five_installation_references(self):
         original = README + f"\nHistory: v{CURRENT} and another-project.git@v{CURRENT}\n"
         updated = pins.render(original, FUTURE)
-        self.assertIn(f"pipx install 'git+{BASE}.git@v{FUTURE}'", updated)
+        self.assertIn(
+            f"pipx install '{BASE}/releases/download/v{FUTURE}/agent_skill_sync-{FUTURE}-py3-none-any.whl'",
+            updated,
+        )
         self.assertIn(f"[v{FUTURE} 单文件程序]", updated)
         for asset in release()["assets"]:
-            self.assertEqual(updated.count("(" + asset["browser_download_url"] + ")"), 1)
+            if asset["name"].endswith((".whl.sha256", ".tar.gz.sha256")):
+                continue
+            self.assertIn(asset["browser_download_url"], updated)
         self.assertIn(f"`agent-skill-sync-{FUTURE}/`", updated)
         changed = [
             (a, b) for a, b in zip(original.splitlines(), updated.splitlines(), strict=True) if a != b
@@ -78,8 +84,12 @@ class ReleaseReadmeTests(unittest.TestCase):
         self.assertEqual(pins.render(updated, FUTURE), updated)
 
     def test_repairs_a_mixed_archive_name_and_url(self):
-        mixed = README.replace(f"agent-skill-sync-{CURRENT}.tar.gz", "agent-skill-sync-0.0.1.tar.gz")
-        self.assertEqual(pins.render(mixed, CURRENT), README)
+        updated = pins.render(README, FUTURE)
+        mixed = updated.replace(
+            f"agent-skill-sync-{FUTURE}.tar.gz", f"agent-skill-sync-{CURRENT}.tar.gz"
+        )
+        self.assertNotEqual(mixed, updated)
+        self.assertEqual(pins.render(mixed, FUTURE), updated)
 
     def test_order_is_numeric_including_post_releases(self):
         for older, newer in [
@@ -106,10 +116,12 @@ class ReleaseReadmeTests(unittest.TestCase):
         self.file.assert_not_called()
 
     def test_older_latest_cannot_downgrade(self):
-        self.latest.return_value = release("0.0.0")
+        newer = pins.render(README, FUTURE)
+        self.path.write_text(newer)
+        self.latest.return_value = release(CURRENT)
         with self.assertRaisesRegex(ValueError, "downgrade"):
             pins.synchronize(self.path, write=True)
-        self.assertEqual(self.path.read_text(), README)
+        self.assertEqual(self.path.read_text(), newer)
 
     def test_missing_or_duplicate_example_aborts_without_partial_changes(self):
         for text in (README.replace("完整离线包", "changed"), README + README):
@@ -119,7 +131,7 @@ class ReleaseReadmeTests(unittest.TestCase):
             self.assertEqual(self.path.read_text(), text)
 
     def test_missing_or_invalid_asset_blocks_the_entire_update(self):
-        for i in range(3):
+        for i in range(6):
             for defect in [dict(state="new"), dict(size=0), dict(browser_download_url="wrong")]:
                 with self.subTest(i=i, defect=defect), self.assertRaisesRegex(ValueError, "assets"):
                     data = release()
@@ -137,23 +149,48 @@ class ReleaseReadmeTests(unittest.TestCase):
         with patch.object(Path, "write_bytes", side_effect=AssertionError("unnecessary write")):
             self.assertTrue(pins.synchronize(self.path, write=True))
 
-    def test_mismatched_tag_metadata_or_runtime_is_rejected(self):
-        for bad in ("pyproject.toml", "agent_skill_sync/__init__.py"):
-            self.file.side_effect = lambda version, path: metadata(
-                CURRENT if path == bad else version, path
-            )
-            with self.assertRaisesRegex(ValueError, "does not match"):
-                pins.synchronize(self.path, write=True)
-            self.assertEqual(self.path.read_text(), README)
+    def test_mismatched_wheel_metadata_runtime_or_digest_fails(self):
+        for wrong in ("metadata", "runtime", "digest", None):
+            with self.subTest(wrong=wrong):
+                blob = BytesIO()
+                meta = CURRENT if wrong == "metadata" else FUTURE
+                runtime = CURRENT if wrong == "runtime" else FUTURE
+                with zipfile.ZipFile(blob, "w") as whl:
+                    whl.writestr(
+                        f"agent_skill_sync-{FUTURE}.dist-info/METADATA",
+                        f"Name: agent-skill-sync\nVersion: {meta}\n",
+                    )
+                    whl.writestr(
+                        "agent_skill_sync/__init__.py",
+                        metadata(runtime, "agent_skill_sync/__init__.py"),
+                    )
+                data = blob.getvalue()
+                r = release()
+                for asset in r["assets"]:
+                    if wrong != "digest":
+                        asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+                with patch.object(pins.subprocess, "check_output", return_value=data):
+                    if wrong:
+                        with self.assertRaises(ValueError):
+                            self.inspect_wheel(r, FUTURE)
+                    else:
+                        self.inspect_wheel(r, FUTURE)
 
-    def test_check_only_reports_pending_and_follows_the_tag_not_the_checkout(self):
+    def test_check_only_follows_the_published_wheel_and_not_the_checkout(self):
         self.assertFalse(pins.synchronize(self.path, write=False))
         self.assertEqual(self.path.read_text(), README)
-        self.file.assert_any_call(FUTURE, "pyproject.toml")
-        self.file.assert_any_call(FUTURE, "agent_skill_sync/__init__.py")
+        self.file.assert_called_once_with(release(), FUTURE)
 
     def test_release_changes_mid_run(self):
         self.latest.side_effect = [release(), release(CURRENT)]
+        with self.assertRaisesRegex(ValueError, "Latest release changed"):
+            pins.synchronize(self.path, write=True)
+        self.assertEqual(self.path.read_text(), README)
+
+    def test_replaced_asset_on_same_release_prevents_the_write(self):
+        changed = release()
+        changed["assets"][0]["digest"] = "sha256:replacement"
+        self.latest.side_effect = [release(), changed]
         with self.assertRaisesRegex(ValueError, "Latest release changed"):
             pins.synchronize(self.path, write=True)
         self.assertEqual(self.path.read_text(), README)
