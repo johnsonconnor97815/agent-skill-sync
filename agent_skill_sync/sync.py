@@ -6,7 +6,9 @@ import re
 from pathlib import Path
 
 from .files import Blob, safe
+from .local_ignore import prepare
 from .metadata import manual_policy
+from .role_collisions import protect
 from .source import POLICY_TAG, Library
 from .transaction import MANIFEST, Plan, state
 
@@ -31,6 +33,8 @@ def _manifest(plan: Plan) -> None:
         if os.path.normpath(entry["path"]) == "tools/agy-roles":
             if entry.keys() != {"path"}:
                 raise ValueError(f"{MANIFEST} 已对 tools/agy-roles 设置筛选条件，请先处理冲突")
+            # Include an already-satisfied manual manifest in ownership checks too.
+            plan.put(MANIFEST, old, merge=True)
             return
     data["entries"].append({"path": "tools/agy-roles"})
     content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
@@ -112,13 +116,10 @@ def _agents(plan: Plan, library: Library, local: bool) -> None:
                 raise ValueError(f"角色配置头不完整 {rel}")
             data = b"---\n" + marker + data[4:]
         plan.put(rel, Blob(data), replica=True)
-    for name in plan.agents:
-        if safe(plan.root, f".agents/agents/{name}.md").exists():
-            raise ValueError(f"已有 .agents/agents/{name}.md，会与 Pi 或 agy 的同名角色冲突")
     _manifest(plan)
 
 
-def make_plan(root: Path, library: Library) -> Plan:
+def make_plan(root: Path, library: Library, *, local_ignore: bool | None = None) -> Plan:
     local = root == library.root
     binding = "." if local else str(library.root)
     previous = state(root)
@@ -132,7 +133,11 @@ def make_plan(root: Path, library: Library) -> Plan:
         for base in library.layout.values():
             if root.is_relative_to(library.root / base):
                 raise ValueError(f"目标项目不能放在来源 {base}/ 内")
-        for base in ("agents", "skills", ".agents", ".claude", ".codex", ".pi", "tools/agy-roles"):
+        protected = ["agents", "skills", ".agents", ".claude", ".codex", ".pi", "tools/agy-roles"]
+        outputs = library.rendered.keys() | (previous or {}).get("files", {}).keys()
+        if any(rel.startswith(".opencode/agents/") for rel in outputs):
+            protected.append(".opencode/agents")
+        for base in protected:
             if library.root.is_relative_to(root / base):
                 raise ValueError(f"来源不能放在目标的 {base}/ 内")
     plan = Plan(root, previous, warnings=list(library.warnings))
@@ -140,7 +145,9 @@ def make_plan(root: Path, library: Library) -> Plan:
         _skills(plan, library, local)
     if "agents" in library.layout:
         _agents(plan, library, local)
+    prepare(plan, (previous or {}).get("local_ignore", False) if local_ignore is None else local_ignore)
     plan.finish(binding, library.layout)
+    protect(plan)
     return plan
 
 

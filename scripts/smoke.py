@@ -69,7 +69,7 @@ def check(tmp: Path) -> None:
     # A pull may replace both the source and the tracked generated files after first sync.
     upstream = library / "agents/reviewer.md"
     upstream.write_text(upstream.read_text() + "\nFROM-UPSTREAM\n")
-    assert len(cli(library)[0]["changes"]) == 4
+    assert len(cli(library)[0]["changes"]) == 5
     git(library, "commit", "-qam", "Update source and generated roles together")
     git(checkout, "pull", "-q", "--ff-only")
     assert cli(checkout)[0]["changes"] == []
@@ -81,14 +81,15 @@ def check(tmp: Path) -> None:
     skill = checkout / "skills/meeting-notes/SKILL.md"
     skill.write_text(skill.read_text().replace("true", "false"))
     edits = cli(checkout)[0]["changes"]
-    assert len(edits) == 5
+    assert len(edits) == 6
+    assert (checkout / ".opencode/agents/reviewer.md").is_file()
     assert (
         sum(
             "CLONE-UPDATE" in (checkout / row["path"]).read_text()
             for row in edits
             if row["action"] == "update"
         )
-        == 4
+        == 5
     )
     assert not (checkout / "skills/meeting-notes/agents/openai.yaml").exists()
     for link in (".agents/skills", ".claude/skills"):
@@ -103,7 +104,22 @@ def check(tmp: Path) -> None:
     assert all(not row["pending"] for row in cli("check", "--source", library, a, b))
     cli("undo", a, b)
     assert all(p.name == ".agent-skill-sync" for target in (a, b) for p in target.iterdir())
-    print("PASS  standalone archive, fresh clone, Git update, four role formats, policy, two projects, undo")
+    local = tmp / "local ignores"
+    shutil.copytree(ROOT / "examples", local)
+    git(local, "init", "-q")
+    git(local, "add", "--", ".")
+    git(local, "commit", "-qm", "Source-only fixture")
+    baseline = git(local, "status", "--porcelain", "--untracked-files=all")
+    exclude = (local / ".git/info/exclude").read_bytes()
+    cli("--local-ignore", local)
+    assert git(local, "status", "--porcelain", "--untracked-files=all") == baseline
+    assert not cli("check", local)[0]["pending"]
+    assert (local / ".git/info/exclude").read_bytes() == exclude
+    cli("undo", local)
+    assert git(local, "status", "--porcelain", "--untracked-files=all") == baseline
+    print(
+        "PASS  standalone archive, fresh clone, Git update, five role targets, policy, two projects, local ignores, undo"
+    )
 
 
 if __name__ == "__main__":

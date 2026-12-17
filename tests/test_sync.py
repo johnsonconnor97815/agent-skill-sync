@@ -117,6 +117,165 @@ class Projects(unittest.TestCase):
 
 
 class SyncTests(Projects):
+    def test_opencode_source_check_only_covers_real_output_directory(self):
+        library = self.src / ".opencode/share"
+        agent(library)
+        self.sync(self.src, source=library)
+        self.assertTrue(all(path.is_file() for path in role_paths(self.src)))
+        self.assertFalse((self.src / ".opencode/agents").exists())
+        example = (HERE / "examples/agents/reviewer.md").read_bytes()
+        put(library / "agents/reviewer.md", example)
+        self.sync(self.src, source=library)
+        self.assertTrue((self.src / ".opencode/agents/reviewer.md").is_file())
+        nested = self.dest / ".opencode/agents/library"
+        put(nested / "agents/reviewer.md", example)
+        before = file_tree(self.dest)
+        with self.assertRaisesRegex(ValueError, r"\.opencode/agents"):
+            self.sync(self.dest, source=nested)
+        self.assertEqual(file_tree(self.dest), before)
+
+    def test_copied_skill_without_state_does_not_export_local_ignore_rules(self):
+        from agent_skill_sync.source import fingerprint
+
+        git(self.src, "init")
+        skill(self.src, manual=True)
+        batch([self.src], None, write=True, local_ignore=True)
+        shutil.copytree(self.src / "skills", self.other / "skills")
+        rule = self.other / "skills/demo/agents/.gitignore"
+        self.assertTrue(rule.is_file())
+        baseline = fingerprint(self.other)
+        self.sync(self.dest, source=self.other)
+        self.assertFalse((self.dest / "skills/demo/agents/.gitignore").exists())
+        self.assertTrue((self.dest / "skills/demo/agents/openai.yaml").is_file())
+        rule.unlink()
+        self.assertEqual(fingerprint(self.other), baseline)
+        rule.write_text("*.cache\n")
+        self.assertNotEqual(fingerprint(self.other), baseline)
+        self.sync(self.dest, source=self.other)
+        self.assertEqual((self.dest / "skills/demo/agents/.gitignore").read_text(), "*.cache\n")
+
+    def test_recover_after_state_commit_does_not_touch_a_later_staged_output(self):
+        git(self.src, "init")
+        agent(self.src)
+        plan = make_plan(self.src, Library.load(self.src), local_ignore=True)
+        plan.commit()
+        output = ".claude/agents/helper.md"
+        git(self.src, "add", "-f", "--", output)
+        state_before = snapshot(self.src, STATE)
+        index = git(self.src, "ls-files", "--stage").stdout
+        journal = {
+            "version": 1,
+            "before": None,
+            "after": state_before.digest(),
+            "local_ignore": True,
+            "dirs": [],
+            "edits": [item.backup() for item in plan.changes],
+        }
+        put(self.src / PENDING, json.dumps(journal))
+        self.assertEqual(recover(self.src), 0)
+        self.assertFalse((self.src / PENDING).exists())
+        self.assertEqual(snapshot(self.src, STATE), state_before)
+        self.assertEqual(git(self.src, "ls-files", "--stage").stdout, index)
+        self.assertEqual((self.src / output).read_text(), plan.desired[output].data.decode())
+
+    def test_local_ignore_link_replaced_by_directory_preserves_user_files(self):
+        for root, parent_ignore in [(self.src, False), (self.dest, True)]:
+            with self.subTest(parent_ignore=parent_ignore):
+                git(root, "init")
+                skill(root)
+                if parent_ignore:
+                    put(root / ".gitignore", "/.claude/skills/\n")
+                batch([root], None, write=True, local_ignore=True)
+                link = root / ".claude/skills"
+                original = os.readlink(link)
+                link.unlink()
+                manual = put(link / "user.txt", "manual\n")
+                before = file_tree(root)
+                status, _, err = self.cli("sync", "--no-local-ignore", root)
+                self.assertEqual(status, 2)
+                self.assertIn("--no-local-ignore", err)
+                self.assertEqual(before, file_tree(root))
+                saved = self.base / ("saved-" + root.name)
+                link.rename(saved)
+                link.symlink_to(original, target_is_directory=True)
+                batch([root], None, write=True, local_ignore=False)
+                link.unlink()
+                saved.rename(link)
+                self.assertEqual(manual.read_text(), "manual\n")
+                visible = git(root, "ls-files", "--others", "--exclude-standard").stdout
+                self.assertEqual(".claude/skills/user.txt" in visible, not parent_ignore)
+
+    def test_opencode_opt_in_keeps_old_outputs_and_undo(self):
+        example = (HERE / "examples/agents/reviewer.md").read_text()
+        before = example.split("OPENCODE:", 1)[0] + "---\n" + example.split("\n---\n", 1)[1]
+        source = put(self.src / "agents/reviewer.md", before)
+        extra = self.src / ".opencode/agents/reviewer.md"
+        self.sync()
+        self.assertFalse(extra.exists())
+        old_files = {p: p.read_bytes() for p in role_paths(self.src, "reviewer")}
+        source.write_text(example)
+        self.assertEqual(self.cli("check", self.src)[0], 1)
+        self.assertFalse(extra.exists())
+        self.assertEqual(
+            self.sync()["changes"], [{"action": "create", "path": ".opencode/agents/reviewer.md"}]
+        )
+        self.assertEqual(old_files, {p: p.read_bytes() for p in old_files})
+        fm, body = parse_markdown(extra.read_text(), str(extra))
+        self.assertEqual(fm["mode"], "subagent")
+        self.assertEqual(
+            fm["permissions"],
+            [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "read", "resource": "docs/*.md", "effect": "allow"},
+            ],
+        )
+        self.assertEqual(body.strip(), example.split("\n---\n", 1)[1].strip())
+        self.assertFalse(self.sync()["pending"])
+        previous = extra.read_bytes()
+        source.write_text(before)
+        self.sync()
+        self.assertFalse(extra.exists())
+        self.sync(undo=True)
+        self.assertEqual(extra.read_bytes(), previous)
+        extra.write_text("local edit")
+        with self.assertRaisesRegex(ValueError, "已手改"):
+            self.sync()
+        self.assertEqual(extra.read_text(), "local edit")
+
+    def test_opencode_conflict_preserves_all_projects(self):
+        put(self.src / "agents/reviewer.md", (HERE / "examples/agents/reviewer.md").read_bytes())
+        target = ".opencode/agents/reviewer.md"
+        conflict = put(self.other / target, "handwritten")
+        with self.assertRaisesRegex(ValueError, "已有同名文件"):
+            self.sync(self.dest, self.other, source=self.src)
+        self.assertFalse(file_tree(self.dest))
+        self.assertEqual(conflict.read_text(), "handwritten")
+        conflict.unlink()
+        conflict.parent.rmdir()
+        conflict.parent.symlink_to(self.dest, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.sync(self.other, source=self.src)
+        self.assertFalse(file_tree(self.dest))
+
+    def test_opencode_invalid_or_unsafe_roles_fail_before_write(self):
+        sample = (HERE / "examples/agents/reviewer.md").read_text()
+        for name, text in (
+            ("reviewer", sample.replace("effect: deny", "effect: allow")),
+            ("reviewer", sample.replace("action: read", "action: shell")),
+            ("reviewer", sample.replace("action: read", 'action: "*"')),
+            ("reviewer", sample.replace("effect: allow", "effect: enabled")),
+            ("reviewer", sample.replace("permissions:", "permission:")),
+            ("reviewer", sample.replace('resource: "docs/*.md"', "other: bad")),
+            ("reviewer", sample.replace("OPENCODE:", "OPENCODE:\n  mode: primary")),
+            ("build", sample.replace("name: reviewer", "name: build")),
+        ):
+            with self.subTest(name=name, text=text):
+                path = put(self.src / f"agents/{name}.md", text)
+                with self.assertRaisesRegex(ValueError, "OPENCODE"):
+                    self.sync(self.dest, source=self.src)
+                self.assertFalse(file_tree(self.dest))
+                path.unlink()
+
     def test_first_sync_and_idempotence(self):
         primary = skill(self.src, manual=True)
         original = agent(self.src, text="保留中文和 **Markdown**。")

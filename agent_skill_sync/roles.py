@@ -15,12 +15,12 @@ from .metadata import parse_markdown
 
 __all__ = ["render_agents"]
 
-_TARGET_ORDER: tuple[str, ...] = ("CLAUDE", "CODEX", "PI", "AGY")
 _TARGET_OUTPUT_TEMPLATES: dict[str, str] = {
     "CLAUDE": ".claude/agents/{name}.md",
     "CODEX": ".codex/agents/{name}.toml",
     "PI": ".pi/agents/{name}.md",
     "AGY": "tools/agy-roles/{name}.md",
+    "OPENCODE": ".opencode/agents/{name}.md",
 }
 
 _ROLE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -322,11 +322,34 @@ def _validate_target_override_fields(source: str, target: str, override: dict[st
         raw_model = normalized["model"]
         if not isinstance(raw_model, str) or not raw_model.strip():
             raise ValueError(f"{source}: 字段 {target}.model 必须为非空字符串")
+        if target == "OPENCODE" and not re.fullmatch(r"[^/#]+/[^#]+(?:#[^#]+)?", raw_model):
+            raise ValueError(f"{source}: OPENCODE.model 需要 provider/model 或 provider/model#variant")
         if target == "AGY" and raw_model not in _AGY_MODELS:
             raise ValueError(
                 f"{source}: 字段 AGY.model 不支持 {raw_model!r}，仅允许 inherit、flash、pro"
             )
-    if target == "PI":
+    if target == "OPENCODE":
+        if (
+            set(normalized) - {"mode", "model", "permissions"}
+            or normalized.get("mode", "subagent") != "subagent"
+        ):
+            raise ValueError(f"{source}: OPENCODE 只支持 mode: subagent、model 和 permissions")
+        rules = normalized.get("permissions")
+        default = {"action": "*", "resource": "*", "effect": "deny"}
+        if not isinstance(rules, list) or not rules or rules[0] != default:
+            raise ValueError(f"{source}: OPENCODE.permissions 首条必须拒绝所有操作 (* / * / deny)")
+        for rule in rules:
+            if (
+                not isinstance(rule, dict)
+                or rule.keys() != default.keys()
+                or not all(isinstance(v, str) and v.strip() == v and v for v in rule.values())
+                or rule["effect"] not in ("allow", "ask", "deny")
+                or (rule["effect"] != "deny" and any(c in rule["action"] for c in "*?"))
+            ):
+                raise ValueError(
+                    f"{source}: OPENCODE.permissions 需要有效的 action、resource、effect，放行须指明操作"
+                )
+    elif target == "PI":
         if "advertise" in normalized and type(normalized["advertise"]) is not bool:
             raise ValueError(f"{source}: 字段 PI.advertise 必须是布尔值")
         if "tools" in normalized:
@@ -345,6 +368,29 @@ def _validate_target_override_fields(source: str, target: str, override: dict[st
         if "tools" in normalized:
             normalized["tools"] = _normalize_agy_tools_override(normalized["tools"], source)
     return normalized
+
+
+def _check_opencode_access(source: str, config: dict[str, Any], rules: list[dict[str, str]]) -> None:
+    """For a read-only role, even an 'ask' rule must stay within the allowed tools."""
+    tools = _parse_claude_tool_list(config["tools"], source, "tools") if "tools" in config else None
+    blocked = (
+        _parse_claude_tool_list(config["disallowedTools"], source, "disallowedTools")
+        if "disallowedTools" in config
+        else []
+    )
+    denied = {_base_tool_name(tool) for tool in blocked}
+    read_actions = {"Read": "read", "Grep": "grep", "Glob": "glob"}
+    allowed = {_base_tool_name(tool) for tool in tools or ()} - denied
+    readonly_list = tools is not None and allowed <= read_actions.keys()
+    if not (readonly_list or denied & _CLAUDE_WRITE_TOOLS):
+        return
+    permitted = {
+        action
+        for tool, action in read_actions.items()
+        if (tools is None or tool in tools) and tool not in denied
+    }
+    if any(rule["effect"] != "deny" and rule["action"] not in permitted for rule in rules):
+        raise ValueError(f"{source}: OPENCODE.permissions 超出源角色的只读工具范围")
 
 
 def _derive_target_tools(
@@ -557,6 +603,13 @@ def _build_role_frontmatters(
     if has_tool_restrictions or "tools" in agy_override:
         agy_fm["excludeDefaultComponents"] = True
     agy_fm.update(agy_override)
+    # CLI 1.5.32 can expose task controls and parent-approved MCP calls even
+    # when the only explicitly rendered tool is read_file.
+    if agy_fm.get("tools") and set(agy_fm["tools"]) <= set(_AGY_READONLY_ORDER):
+        warnings.append(
+            f"{source}: agy 1.5.32 的只读工具清单仍可能允许任务控制和已获授权的 MCP 调用。"
+            "严格只读请隔离其他任务、禁用可写 MCP，并核对文件权限"
+        )
 
     frontmatters = {
         "CLAUDE": CommentedMap(claude_fm),
@@ -564,6 +617,17 @@ def _build_role_frontmatters(
         "PI": CommentedMap(pi_fm),
         "AGY": CommentedMap(agy_fm),
     }
+    # OpenCode v2 applies the last matching permission. Never infer grants from Claude tools.
+    if "OPENCODE" in target_overrides:
+        opencode = target_overrides["OPENCODE"]
+        if name in {"build", "plan", "explore", "general", "title", "summary", "compaction"}:
+            raise ValueError(f"{source}: OPENCODE 角色与内置名称 {name} 冲突")
+        _check_opencode_access(source, claude_extra, opencode["permissions"])
+        if claude_override:
+            _check_opencode_access(source, claude_fm, opencode["permissions"])
+        frontmatters["OPENCODE"] = CommentedMap(
+            {"name": name, "description": description, "mode": "subagent", **opencode}
+        )
     return name, frontmatters
 
 
@@ -596,12 +660,12 @@ def render_agents(sources: dict[str, str]) -> tuple[dict[str, bytes], list[str]]
 
         name, target_frontmatters = _build_role_frontmatters(filename, merged_fm, warnings)
         rel_source = Path(filename)
-        for target in _TARGET_ORDER:
+        for target, frontmatter in target_frontmatters.items():
             out_path = _TARGET_OUTPUT_TEMPLATES[target].format(name=name)
             try:
                 rendered = render(
                     rel_source,
-                    target_frontmatters[target],
+                    frontmatter,
                     body,
                     DEFAULT_TARGETS[target],
                 )

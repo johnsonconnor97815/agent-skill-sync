@@ -32,7 +32,10 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     command = argv.pop(0) if argv and argv[0] in COMMANDS else "sync"
     if command == "sync" and argv and argv[0] in ("-h", "--help"):
         details = "\n".join(f"  {k:<9} {v}" for k, v in COMMANDS.items())
-        description = "同步 Claude Code、Codex、Pi 和 agy 的项目 Skill 与 Agent。\n\n" + details
+        description = (
+            "同步 Claude Code、Codex、Pi 和 agy 的项目 Skill 与 Agent，可选 OpenCode 子代理。\n\n"
+            + details
+        )
     else:
         description = COMMANDS[command]
     parser = argparse.ArgumentParser(
@@ -47,6 +50,13 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     )
     if command in {"sync", "check", "watch", "agy"}:
         parser.add_argument("-s", "--source", type=Path, help="包含 skills/ 或 agents/ 的公共来源项目")
+    if command in {"sync", "check"}:
+        parser.add_argument(
+            "--local-ignore",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="用工作树内受管 .gitignore 精确忽略生成输出；--no-local-ignore 撤回规则；缺省沿用",
+        )
     if command not in {"check", "watch", "agy", "recover"}:
         parser.add_argument("-n", "--dry-run", action="store_true", help="只预览，不写入")
     if command != "agy":
@@ -69,7 +79,14 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def batch(targets: list[Path], source: Path | None, *, write: bool, undo: bool = False) -> list[dict]:
+def batch(
+    targets: list[Path],
+    source: Path | None,
+    *,
+    write: bool,
+    undo: bool = False,
+    local_ignore: bool | None = None,
+) -> list[dict]:
     """Validate every target before starting the first write. Atomicity is per project."""
     with ExitStack() as stack:
         for root in sorted(set(targets) | ({source} if source else set())):
@@ -78,7 +95,11 @@ def batch(targets: list[Path], source: Path | None, *, write: bool, undo: bool =
         plans = []
         for root in targets:
             try:
-                plan = undo_plan(root) if undo else make_plan(root, library or Library.load(root))
+                plan = (
+                    undo_plan(root)
+                    if undo
+                    else make_plan(root, library or Library.load(root), local_ignore=local_ignore)
+                )
                 plans.append(plan)
             except ERRORS as e:
                 raise ValueError(f"{root}\n{e}") from e
@@ -195,7 +216,13 @@ def main(argv: list[str] | None = None) -> int:
             from .terminal import launch
 
             return launch(targets[0], source, args.client_args)
-        results = batch(targets, source, write=write, undo=args.command == "undo")
+        results = batch(
+            targets,
+            source,
+            write=write,
+            undo=args.command == "undo",
+            local_ignore=getattr(args, "local_ignore", None),
+        )
         _display(args, results, applied=write)
         return int(args.command == "check" and any(p["pending"] for p in results))
     except ERRORS as e:

@@ -1,12 +1,12 @@
 # 用一个标签发布
 
-将要发布的改动合入 `main`。确认当前提交包含[发布工作流](https://github.com/johnsonconnor97815/agent-skill-sync/blob/main/.github/workflows/tag-release.yml)，将下面的版本号换成新版本后，在仓库根目录运行。
+先将要发布的改动合入 `main`，确认本地 `HEAD` 与 GitHub 上的 `main` 指向同一提交，且包含[发布工作流](https://github.com/johnsonconnor97815/agent-skill-sync/blob/main/.github/workflows/tag-release.yml)。将变量 `tag` 设为尚未使用的新版本标签后，在仓库根目录运行。
 
 ```sh
-git push origin HEAD:refs/tags/v0.1.2
+git -c push.followTags=false push origin "HEAD:refs/tags/${tag:?请先设置新版本标签}"
 ```
 
-这条命令直接在 GitHub 上为当前提交创建轻量标签，不会包含本地未提交的改动。若已在本地创建了普通标签或附注标签，用 `git push origin refs/tags/v0.1.2` 推送它即可。只在本地打标签不会触发 GitHub Actions。
+这条命令直接在 GitHub 上为当前提交创建轻量标签，不会包含本地未提交的改动。若已在本地创建了普通标签或附注标签，用 `git -c push.followTags=false push origin "refs/tags/${tag:?请先设置新版本标签}"` 推送它即可。只在本地打标签不会触发 GitHub Actions。
 
 支持 `vX.Y.Z` 和 `vX.Y.Z.postN`，各段为无前导零的非负整数。一次推送一个新标签。删除、强制移动和重复推送同一个标签都不能用来重新发布。预发布版本不走此流程。
 

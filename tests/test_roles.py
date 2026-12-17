@@ -193,6 +193,78 @@ class RenderAgentsTest(unittest.TestCase):
         self.assertTrue(any("PI" in w and "Bash" in w for w in warnings))
         self.assertTrue(any("AGY" in w and "Bash" in w for w in warnings))
 
+    def test_opencode_model_format_matches_client_discovery(self):
+        def render_model(model):
+            doc = (
+                "---\ndescription: Review\nOPENCODE:\n"
+                f"  model: '{model}'\n  permissions:\n"
+                '    - {action: "*", resource: "*", effect: deny}\n---\nReview.\n'
+            )
+            return render_agents({"reviewer.md": doc})[0]
+
+        for model in ("single", "provider/", "/model", "vendor/model#", "vendor/model#x#y"):
+            with self.subTest(model=model), self.assertRaisesRegex(ValueError, r"OPENCODE\.model"):
+                render_model(model)
+        for model in ("vendor/model", "router/vendor/model#variant"):
+            path = ".opencode/agents/reviewer.md"
+            header, _ = _parse_md_output(render_model(model)[path], path)
+            self.assertEqual(header["model"], model)
+
+    def test_opencode_respects_source_and_effective_claude_readonly_tools(self):
+        def doc(fields, action, effect="allow"):
+            return (
+                "---\ndescription: Review\n"
+                + fields
+                + 'OPENCODE:\n  permissions:\n    - {action: "*", resource: "*", effect: deny}\n'
+                f'    - {{action: {action}, resource: "docs/*.md", effect: {effect}}}\n'
+                "---\nReview documents.\n"
+            )
+
+        for fields, action in [
+            ("CLAUDE:\n  tools: Read\n", "edit"),
+            ("CLAUDE:\n  tools: [Read, Grep]\n", "glob"),
+            ("CLAUDE:\n  disallowedTools: [Write, Edit]\n", "shell"),
+            ("tools: Read\ndisallowedTools: Write\nCLAUDE:\n  tools: Read, Bash\n", "shell"),
+            ("tools: Read, Bash\nCLAUDE:\n  disallowedTools: Bash\n", "edit"),
+            ("tools: Read, Bash\nCLAUDE:\n  tools: Grep\n", "read"),
+            ("tools: Read\nCLAUDE:\n  tools: Read, Edit\n", "edit"),
+        ]:
+            for effect in ("ask", "allow"):
+                with self.subTest(fields=fields, action=action, effect=effect):
+                    with self.assertRaisesRegex(ValueError, "OPENCODE.permissions"):
+                        render_agents({"reviewer.md": doc(fields, action, effect)})
+
+        template = "---\nCLAUDE:\n  tools: Read\n---\n"
+        roles = {"_base.md": template, "reviewer.md": doc("extends: _base\n", "read")}
+        output, _ = render_agents(roles)
+        path = ".opencode/agents/reviewer.md"
+        header, _ = _parse_md_output(output[path], path)
+        self.assertEqual(header["permissions"][-1]["action"], "read")
+        roles["reviewer.md"] = doc("extends: _base\n", "edit")
+        with self.assertRaisesRegex(ValueError, "OPENCODE.permissions"):
+            render_agents(roles)
+
+    def test_agy_read_only_list_warns_even_with_automatic_dispatch_disabled(self) -> None:
+        for automatic in (True, False):
+            with self.subTest(subagent=automatic):
+                role = (
+                    "---\nname: observer\ndescription: Check a document\n"
+                    "tools: Read, Grep, Glob\ndisallowedTools: Bash, Write, Edit\n"
+                    "AGY:\n  mainAgent: true\n  commandExecutionPolicy: off\n"
+                    f"  subagent: {str(automatic).lower()}\n---\nReview evidence.\n"
+                )
+                outputs, warnings = render_agents({"observer.md": role})
+                path = "tools/agy-roles/observer.md"
+                header, _ = _parse_md_output(outputs[path], path)
+                self.assertIs(header["mainAgent"], True)
+                self.assertIs(header["subagent"], automatic)
+                self.assertEqual(header["tools"], ["read_file"])
+                self.assertIs(header["excludeDefaultComponents"], True)
+                notes = [w for w in warnings if "agy 1.5.32" in w and "MCP" in w]
+                self.assertEqual(len(notes), 1)
+                self.assertIn("任务控制", notes[0])
+                self.assertIn("observer.md", notes[0])
+
     def test_explicit_tool_mappings_and_unmapped_tools(self) -> None:
         src = (
             "---\n"

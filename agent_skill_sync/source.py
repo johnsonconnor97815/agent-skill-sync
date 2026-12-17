@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .files import Blob, safe, snapshot, unpack
+from .local_ignore import TAG as LOCAL_IGNORE_TAG
 from .metadata import parse_markdown, skill_manual
 from .roles import render_agents
 from .transaction import state
@@ -62,8 +63,10 @@ def _ignore(name: str) -> bool:
     )
 
 
-def _tree(path: Path, warnings: list[str]) -> Iterator[Path]:
+def _tree(path: Path, warnings: list[str], excluded: set[Path] | None = None) -> Iterator[Path]:
     for child in sorted(path.iterdir()):
+        if excluded and child in excluded:
+            continue
         if _ignore(child.name):
             if child.name not in EXCLUDED:
                 warnings.append(f"未分发本地文件 {child.name}")
@@ -71,7 +74,12 @@ def _tree(path: Path, warnings: list[str]) -> Iterator[Path]:
         if child.is_symlink():
             raise ValueError(f"Skill 中有链接，请先确认来源并改成普通文件 {child}")
         if child.is_dir():
-            yield from _tree(child, warnings)
+            yield from _tree(child, warnings, excluded)
+        elif child.name == ".gitignore" and _required(path, child.name).data.startswith(
+            LOCAL_IGNORE_TAG
+        ):
+            # A copied Skill may have lost its original worktree's state directory.
+            warnings.append(f"跳过本机生成的忽略文件 {child.parent.name}/.gitignore")
         else:
             yield child
 
@@ -105,6 +113,11 @@ class Library:
         return result
 
     def _skills(self, base: Path) -> None:
+        excluded = {
+            self.root / rel
+            for rel, record in (state(self.root) or {}).get("files", {}).items()
+            if record.get("kind") == "local-ignore"
+        }
         for directory in sorted(base.iterdir()):
             name = directory.name
             if name.startswith(".") or name in EXCLUDED:
@@ -119,7 +132,7 @@ class Library:
                 continue
             if not re.fullmatch(r"[\w][\w.-]*", name):
                 raise ValueError(f"无效的 Skill 目录名 {name!r}")
-            for path in _tree(directory, self.warnings):
+            for path in _tree(directory, self.warnings, excluded):
                 rel = path.relative_to(base).as_posix()
                 if path.name == "SKILL.md" and path != entry:
                     raise ValueError(f"Skill 中嵌套了另一个 SKILL.md，请移出 {rel}")
@@ -184,7 +197,10 @@ class Library:
                 ("tools/agy-roles", "md"),
             )
         }
-        if set(self.rendered) != expected or not all(self.rendered.values()):
+        optional = {f".opencode/agents/{name}.md" for name in names}
+        if not expected <= self.rendered.keys() <= expected | optional or not all(
+            self.rendered.values()
+        ):
             raise ValueError("转换结果不完整，拒绝写入项目")
         bodies = {}
         for path, value in self.rendered.items():
@@ -213,6 +229,11 @@ def fingerprint(root: Path, *, only_skills: bool = False) -> str:
     """Cover folder moves, mode changes and same-size edits without following links."""
     h = hashlib.sha256()
     layout = choose(root)
+    excluded = {
+        root / rel
+        for rel, record in (state(root) or {}).get("files", {}).items()
+        if record.get("kind") == "local-ignore"
+    }
     for kind, rel in layout.items():
         if only_skills and kind != "skills":
             continue
@@ -225,7 +246,7 @@ def fingerprint(root: Path, *, only_skills: bool = False) -> str:
                 if not p.is_symlink() and p.is_dir() and (p / "SKILL.md").is_file()
             ]
         elif kind == "skills":
-            paths = _tree(base, [])
+            paths = _tree(base, [], excluded)
         else:
             paths = sorted(base.glob("*.md"))
         for path in paths:

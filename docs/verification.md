@@ -18,6 +18,12 @@ python3 -IB scripts/release_readme.py
 
 修改安装示例的格式时，同步更新 [PINS](../scripts/release_readme.py) 及[对应测试](../tests/test_release_readme.py)。
 
+## v0.1.3 的同步检查
+
+在一次性项目中同步 [reviewer 示例](../examples/agents/reviewer.md) 后，用 OpenCode `v2.4.6` 的 `opencode debug agents --standalone` 读取实际配置。输出包含 `reviewer`、`subagent` 和示例正文。示例中的全局拒绝规则排在 `docs/*.md` 读取许可之前。客户端还会合并自己的规则。只填模型名的错误示例中，客户端退出码仍为 0，但列表里没有该角色，日志显示 `agent file skipped`。写成 `vendor/example` 后，列表恢复该角色和对应的模型字段。此次核对覆盖角色发现与规则顺序，未调用模型或验证运行时权限拦截。
+
+[本机忽略验证](local-ignore-verification.md)列出 Git 工作树、暂存保护和异常恢复的复查方式。[Pi 角色同名保护](role-collisions.md)说明默认目录的检查范围和自定义目录的限制。
+
 ## agy 1.5.32 的受控终端
 
 2026-12-16，在 Linux、Python 3.12 下通过 68 项自动测试和打包自测。新增版本检查覆盖 1.5.31、1.5.32、未验证的版本、额外输出、失败退出和超时。版本不匹配时不写项目文件。

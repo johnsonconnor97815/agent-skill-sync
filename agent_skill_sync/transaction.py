@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -12,10 +13,14 @@ STATE = f"{PRIVATE}/state.json"
 PENDING = f"{PRIVATE}/pending.json"
 MANIFEST = ".agents/agents.json"
 OUTPUT = re.compile(
-    r"(?:agents/[^/]+\.md|(?:\.claude/agents|\.pi/agents|tools/agy-roles)/[^/]+\.md"
+    r"(?:agents/[^/]+\.md|(?:\.claude/agents|\.pi/agents|\.opencode/agents|tools/agy-roles)/[^/]+\.md"
     r"|\.codex/agents/[^/]+\.toml|\.agents/agents\.json"
     r"|(?:\.claude|\.agents)/skills(?:/[^/]+)?|skills/[^/]+/.+"
     r"|\.(?:claude|agents)/skills/[^/]+/agents/openai\.yaml)"
+)
+IGNORE = re.compile(
+    r"(?:agents|\.(?:claude|agents)(?:/skills)?|\.(?:claude|codex|pi|opencode)/agents|tools/agy-roles"
+    r"|skills/[^/]+(?:/[^/]+)*|\.(?:claude|agents)/skills/[^/]+/agents)/\.gitignore"
 )
 
 
@@ -28,7 +33,7 @@ def encoded(obj: dict) -> Blob:
 
 
 def _validate(root: Path, rel: str, blob: Blob | None = None) -> None:
-    if not isinstance(rel, str) or not OUTPUT.fullmatch(rel):
+    if not isinstance(rel, str) or not (OUTPUT.fullmatch(rel) or IGNORE.fullmatch(rel)):
         raise ValueError(f"不是可管理的输出路径 {rel!r}")
     path = safe(root, rel)
     if blob and blob.link:
@@ -58,6 +63,11 @@ def _data(root: Path, name: str) -> dict | None:
 def state(root: Path) -> dict | None:
     if snapshot(root, PENDING):
         raise ValueError(f"上次写入中断，请先执行 recover {root}")
+    return _read_state(root)
+
+
+def _read_state(root: Path) -> dict | None:
+    """Read and validate state, including while recovering an interrupted write."""
     obj = _data(root, STATE)
     if obj is None:
         return None
@@ -67,6 +77,17 @@ def state(root: Path) -> dict | None:
         if not isinstance(record, dict) or not isinstance(record.get("hash"), str):
             raise ValueError(f"无效的文件记录 {rel}")
         _validate(root, rel, unpack(record.get("base")))
+        if record.get("kind") == "local-ignore":
+            if (
+                not IGNORE.fullmatch(rel)
+                or record.get("base") is not None
+                or obj.get("local_ignore") is not True
+            ):
+                raise ValueError(f"无效的本机忽略记录 {rel}")
+        elif not OUTPUT.fullmatch(rel):
+            raise ValueError(f"忽略文件缺少归属记录 {rel}")
+    if "local_ignore" in obj and type(obj["local_ignore"]) is not bool:
+        raise ValueError("无效的本机忽略策略")
     return obj
 
 
@@ -82,6 +103,12 @@ class Change:
             return "remove"
         return "create" if self.before is None else "update"
 
+    def apply(self, root: Path) -> None:
+        # A Git check or a preceding write may have taken place since the initial snapshot.
+        if snapshot(root, self.rel) != self.before:
+            raise ValueError(f"同步期间文件已变化 {self.rel}")
+        replace(root, self.rel, self.after)
+
     def backup(self) -> dict:
         return {"path": self.rel, "before": pack(self.before), "after": digest(self.after)}
 
@@ -93,6 +120,8 @@ class Plan:
     desired: dict[str, Blob] = field(default_factory=dict)
     merges: set[str] = field(default_factory=set)
     replicas: set[str] = field(default_factory=set)
+    ignores: set[str] = field(default_factory=set)
+    local_ignore: bool = False
     relocated: dict[str, str] = field(default_factory=dict)
     originals: dict[str, Blob | None] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -100,6 +129,7 @@ class Plan:
     agents: list[str] = field(default_factory=list)
     changes: list[Change] = field(default_factory=list)
     after: dict | None = None
+    preflight: list[Callable[[], None]] = field(default_factory=list, repr=False)
 
     @property
     def managed(self) -> dict:
@@ -133,7 +163,12 @@ class Plan:
         for rel in sorted(self.desired.keys() | managed.keys()):
             path = safe(self.root, rel)
             if not path.is_symlink() and path.is_dir():
-                conflicts.append(f"{rel}（已有独立目录，不能替换成文件或链接）")
+                reason = "已有独立目录，不能替换成文件或链接"
+                if rel in managed and (self.previous or {}).get("local_ignore"):
+                    reason += (
+                        "。请先将目录备份到项目外，恢复原文件或链接，再执行 sync --no-local-ignore"
+                    )
+                conflicts.append(f"{rel}（{reason}）")
                 continue
             current = snapshot(self.root, rel)
             old = managed.get(rel)
@@ -145,7 +180,9 @@ class Plan:
                 # Fast-forward checkout of a local source updates marked replicas together.
                 # Refresh the record only when bytes and executable bits still match exactly.
                 if (
-                    source == "."
+                    not self.local_ignore
+                    and not (self.previous or {}).get("local_ignore")
+                    and source == "."
                     and (self.previous or {}).get("source", ".") == "."
                     and old.get("base") is None
                     and rel in self.replicas
@@ -179,6 +216,8 @@ class Plan:
                         conflicts.append(f"{rel}（已有同名文件或链接）")
                         continue
                 records[rel] = {"hash": value.digest()}
+                if rel in self.ignores:
+                    records[rel]["kind"] = "local-ignore"
                 if base is not None:
                     records[rel]["base"] = pack(base)
             else:
@@ -189,7 +228,11 @@ class Plan:
             raise ValueError("已保留原文件，整个项目未同步\n  " + "\n  ".join(conflicts))
         before = {k: v for k, v in (self.previous or {}).items() if k != "undo"}
         target = {"version": 1, "source": source, "layout": layout, "files": records}
-        if self.changes or (before != target and (before or records or source != ".")):
+        if self.local_ignore:
+            target["local_ignore"] = True
+        if self.changes or (
+            before != target and (before or records or source != "." or self.local_ignore)
+        ):
             target["dirs"] = sorted(set(before.get("dirs", [])) | set(_missing(self.root, self.changes)))
             if not self.changes and target == before:
                 self.after = self.previous
@@ -204,6 +247,8 @@ class Plan:
         return bool(self.changes) or self.previous != self.after
 
     def commit(self) -> None:
+        for check in self.preflight:
+            check()
         if self.pending:
             _apply(self.root, self.changes, self.previous, self.after)
 
@@ -244,11 +289,34 @@ def _restore(root: Path, edits: list[dict], *, partial: bool) -> list[Change]:
     return changes
 
 
+def _guard_ignored(root: Path, edited: set[str], previous: dict | None, target: dict | None) -> None:
+    from .local_ignore import guard
+
+    enabled = bool((target or {}).get("local_ignore"))
+    records = (target or {}).get("files", {})
+    paths = edited | records.keys() | (previous or {}).get("files", {}).keys()
+    guard(root, paths, enabling=enabled)
+    if enabled:
+        # Restoring an ignore rule can hide a file that was never in the undo log.
+        for rel in sorted(records.keys() - edited):
+            if digest(snapshot(root, rel)) != records[rel]["hash"]:
+                raise ValueError(f"{rel} 已变化，拒绝恢复可能隐藏手写文件的忽略规则")
+
+
+def _guard_rollback(root: Path, changes: list[Change]) -> None:
+    # Only re-enable the old policy if rollback actually puts an ignore file back.
+    restores_rules = any(c.after is not None and c.rel.endswith("/.gitignore") for c in changes)
+    target = _read_state(root) if restores_rules else None
+    _guard_ignored(root, {c.rel for c in changes}, None, target)
+
+
 def undo_plan(root: Path) -> Plan:
     previous = state(root)
     saved = (previous or {}).get("undo")
     if not saved:
         raise ValueError("没有可撤销的同步记录")
+    if previous.get("local_ignore") or (saved.get("state") or {}).get("local_ignore"):
+        _guard_ignored(root, {item["path"] for item in saved["edits"]}, previous, saved["state"])
     return Plan(
         root, previous, changes=_restore(root, saved["edits"], partial=False), after=saved["state"]
     )
@@ -260,14 +328,19 @@ def _empty_dirs(root: Path, dirs: list, changes: list[Change]) -> None:
 
 
 def _apply(root: Path, changes: list[Change], previous: dict | None, after: dict | None) -> None:
+    if (previous or {}).get("local_ignore") or (after or {}).get("local_ignore"):
+        _guard_ignored(root, {c.rel for c in changes}, previous, after)
+    if state(root) != previous:
+        raise ValueError("同步记录发生变化，请重新执行")
+    for edit in changes:
+        if snapshot(root, edit.rel) != edit.before:
+            raise ValueError(f"同步期间文件已变化 {edit.rel}")
     private = safe(root, PRIVATE)
     if private.is_symlink():
         raise ValueError(f"拒绝将状态写入链接 {PRIVATE}")
     private.mkdir(mode=0o700, exist_ok=True)
     if not snapshot(root, f"{PRIVATE}/.gitignore"):
         replace(root, f"{PRIVATE}/.gitignore", Blob(b"*\n", 0o600))
-    if state(root) != previous:
-        raise ValueError("同步记录发生变化，请重新执行")
     new_state = encoded(after) if after else None
     newly_created = _missing(root, changes)
     journal = {
@@ -277,19 +350,22 @@ def _apply(root: Path, changes: list[Change], previous: dict | None, after: dict
         "edits": [c.backup() for c in changes],
         "dirs": newly_created,
     }
+    if (previous or {}).get("local_ignore") or (after or {}).get("local_ignore"):
+        journal["local_ignore"] = True
     replace(root, PENDING, encoded(journal))
     written = []
     try:
         for edit in changes:
-            if snapshot(root, edit.rel) != edit.before:
-                raise ValueError(f"同步期间文件已变化 {edit.rel}")
-            replace(root, edit.rel, edit.after)
+            edit.apply(root)
             written.append(edit)
         replace(root, STATE, new_state)
     except BaseException:
         if digest(snapshot(root, STATE)) == journal["before"]:
-            for item in _restore(root, [e.backup() for e in written], partial=False):
-                replace(root, item.rel, item.after)
+            rollback = _restore(root, [e.backup() for e in written], partial=False)
+            if journal.get("local_ignore"):
+                _guard_rollback(root, rollback)
+            for item in rollback:
+                item.apply(root)
             clean_parents(root, newly_created)
             replace(root, PENDING, None)
         raise
@@ -302,14 +378,14 @@ def recover(root: Path) -> int:
     if not journal:
         return 0
     current = digest(snapshot(root, STATE))
-    count = 0
-    if current == journal["before"]:
-        changes = _restore(root, journal["edits"], partial=True)
-        for item in changes:
-            replace(root, item.rel, item.after)
-        _empty_dirs(root, journal["dirs"], changes)
-        count = len(changes)
-    elif current != journal["after"]:
+    if current not in (journal["before"], journal["after"]):
         raise ValueError("状态记录已变化，拒绝覆盖")
+    changes = _restore(root, journal["edits"], partial=True) if current == journal["before"] else []
+    if journal.get("local_ignore"):
+        _guard_rollback(root, changes)
+    for item in changes:
+        item.apply(root)
+    if changes:
+        _empty_dirs(root, journal["dirs"], changes)
     replace(root, PENDING, None)
-    return count
+    return len(changes)
