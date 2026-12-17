@@ -122,6 +122,15 @@ def missing(release: dict, tag: str, marker: str, expected: dict[str, str]) -> l
     return sorted(remaining)
 
 
+def draft_checks(tag: str):
+    """Retry reads only. GitHub may not show a completed write immediately."""
+    for delay in (0, 1, 2, 4, 8, 15):
+        if delay:
+            print(f"Checking the draft for {tag} again in {delay}s", flush=True)
+            time.sleep(delay)
+        yield
+
+
 def publish(tag: str, directory: Path, commit: str) -> None:
     version = pins.tag_version(tag)
     expected = verify(tag, directory)
@@ -146,9 +155,14 @@ def publish(tag: str, directory: Path, commit: str) -> None:
             notes,
             "--generate-notes",
         )
-        release = find_release(tag)
-        if release is None:
+        for _ in draft_checks(tag):
+            release = find_release(tag)
+            if release is not None:
+                break
+        else:
             raise ValueError("Cannot find the newly created draft")
+        if not release["draft"]:
+            raise ValueError("New draft was already published")
 
     todo = missing(release, tag, marker, expected)
     endpoint = f"{API}/releases/{int(release['id'])}"
@@ -162,9 +176,14 @@ def publish(tag: str, directory: Path, commit: str) -> None:
                 pins.REPOSITORY,
                 *(str(directory / name) for name in todo),
             )
-        draft = json.loads(gh("api", endpoint))
-        if not draft["draft"] or missing(draft, tag, marker, expected):
-            raise ValueError("Draft changed or uploads are incomplete")
+        for _ in draft_checks(tag):
+            draft = json.loads(gh("api", endpoint))
+            if not draft["draft"]:
+                raise ValueError("Draft was already published")
+            if not missing(draft, tag, marker, expected):
+                break
+        else:
+            raise ValueError("Draft uploads are incomplete")
         latest = pins.release_version(pins.latest())
         promote = pins.version_key(version) > pins.version_key(latest)
         check_tag(tag, commit)

@@ -143,13 +143,21 @@ class PublishTests(unittest.TestCase):
         self.current = None
         self.commit = COMMIT
         self.writes = []
+        self.hidden_draft_reads = 0
+        self.stale_asset_reads = 0
 
     def gh(self, *args):
         if args[:2] == ("api", "--paginate"):
+            if self.current and self.hidden_draft_reads:
+                self.hidden_draft_reads -= 1
+                return ""
             return json.dumps(self.current) if self.current else ""
         if args[:2] == ("api", f"{release.API}/commits/refs%2Ftags%2F{TAG}"):
             return self.commit
         if args == ("api", f"{release.API}/releases/12"):
+            if self.stale_asset_reads:
+                self.stale_asset_reads -= 1
+                return json.dumps(self.current | {"assets": self.current["assets"][:-1]})
             return json.dumps(self.current)
         self.writes.append(args)
         if args[:3] == ("release", "create", TAG):
@@ -194,6 +202,33 @@ class PublishTests(unittest.TestCase):
         self.writes.clear()
         self.publish()
         self.assertEqual(self.writes, [])
+
+    def test_delayed_draft_and_assets_retry_only_reads(self):
+        self.hidden_draft_reads = 2
+        self.stale_asset_reads = 2
+        self.publish()
+        self.assertEqual(
+            [args[:2] for args in self.writes],
+            [("release", "create"), ("release", "upload"), ("api", "--method")],
+        )
+        self.assertFalse(self.current["draft"])
+        self.assertEqual(release.time.sleep.call_count, 4)
+
+    def test_invisible_draft_does_not_create_a_second_one(self):
+        self.hidden_draft_reads = 100
+        with self.assertRaisesRegex(ValueError, "draft"):
+            self.publish()
+        self.assertTrue(self.current["draft"])
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(sum(c.args[0] for c in release.time.sleep.call_args_list), 30)
+
+    def test_incomplete_upload_stays_a_draft_without_reuploading(self):
+        self.stale_asset_reads = 100
+        with self.assertRaisesRegex(ValueError, "uploads"):
+            self.publish()
+        self.assertTrue(self.current["draft"])
+        self.assertEqual(len(self.writes), 2)
+        self.assertEqual(sum(c.args[0] for c in release.time.sleep.call_args_list), 30)
 
     def test_backfill_preserves_newer_latest(self):
         self.latest["tag_name"] = "v1.2.3.post10"
@@ -249,6 +284,7 @@ class PublishTests(unittest.TestCase):
                 self.publish()
         self.assertTrue(self.current["draft"])
         self.assertEqual(len(self.writes), 2)
+        release.time.sleep.assert_not_called()
 
     def test_moved_tag_after_upload_stays_a_draft(self):
         with patch.object(release, "check_tag", side_effect=[None, ValueError("moved")]):
