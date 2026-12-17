@@ -9,11 +9,11 @@
 **已有 pipx** 时直接安装发布页的 wheel（Python 安装包）。以后升级也请使用对应版本的 wheel。标签标记源码提交，构建时才会写入正式版本号。
 
 ```sh
-pipx install 'https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent_skill_sync-0.1.1.post1-py3-none-any.whl'
+pipx install 'https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.2/agent_skill_sync-0.1.2-py3-none-any.whl'
 agent-skill-sync --version
 ```
 
-**不想安装依赖**时，下载 [v0.1.1.post1 单文件程序](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent-skill-sync.pyz) 和 [SHA-256 校验文件](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent-skill-sync.pyz.sha256)。把两者放在同一目录，核对后可直接运行。
+**不想安装依赖**时，下载 [v0.1.2 单文件程序](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.2/agent-skill-sync.pyz) 和 [SHA-256 校验文件](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.2/agent-skill-sync.pyz.sha256)。把两者放在同一目录，核对后可直接运行。
 
 ```sh
 sha256sum -c agent-skill-sync.pyz.sha256 && python3 agent-skill-sync.pyz --version
@@ -51,7 +51,7 @@ agent-skill-sync watch --source ./library ./project-a ./project-b
 
 ### 先在空项目试用
 
-下载带有单文件程序的[完整离线包](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.1.post1/agent-skill-sync-0.1.1.post1.tar.gz)。解压后进入 `agent-skill-sync-0.1.1.post1/` 目录执行。
+下载带有单文件程序的[完整离线包](https://github.com/johnsonconnor97815/agent-skill-sync/releases/download/v0.1.2/agent-skill-sync-0.1.2.tar.gz)。解压后进入 `agent-skill-sync-0.1.2/` 目录执行。
 
 ```sh
 mkdir -p .work/demo
